@@ -462,6 +462,17 @@
         const [localTitle, setLocalTitle] = useState(p.title);
         const [localContent, setLocalContent] = useState(p.content);
         const [localType, setLocalType] = useState(p.type);
+        const lastSyncedIdRef = useRef(p.id);
+
+        // 只有當這張卡片真的換成另一筆提示詞（id 改變）時，才用 Firestore 的值覆蓋本地輸入框。
+        // 否則（id 沒變，只是因為排序、其他卡片變動等原因觸發了 onSnapshot），保留使用者正在輸入但尚未按「儲存變更」的內容，
+        // 避免拖拉排序或別處的資料同步把還沒存檔的文字蓋掉。
+        if (lastSyncedIdRef.current !== p.id) {
+          lastSyncedIdRef.current = p.id;
+          setLocalTitle(p.title);
+          setLocalContent(p.content);
+          setLocalType(p.type);
+        }
 
         const isDragOver = dragApi.dragOverInfo.id === p.id;
         const dragOverClass = isDragOver
