@@ -309,7 +309,11 @@
 
       const promptsForSession = (sessionId) => {
         const list = prompts.filter(p => sessionId === LEGACY_SESSION_ID ? !p.sessionId : p.sessionId === sessionId);
-        return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+        return [...list].sort((a, b) =>
+          (a.order ?? 0) - (b.order ?? 0) ||
+          (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
+          (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+        );
       };
 
       const aP = async (sessionId) => {
@@ -462,13 +466,24 @@
         const [localTitle, setLocalTitle] = useState(p.title);
         const [localContent, setLocalContent] = useState(p.content);
         const [localType, setLocalType] = useState(p.type);
-        const lastSyncedIdRef = useRef(p.id);
+        // 記錄「目前本地顯示的內容，是對應 Firestore 上哪一筆資料」。
+        // 只要本地內容跟這個快照不同（代表使用者正在編輯、尚未儲存），
+        // 後續任何 onSnapshot 觸發的重新渲染都絕對不能覆蓋本地輸入，
+        // 不論這次傳進來的 p 是同一筆還是被誤判成別筆。
+        const baselineRef = useRef({ id: p.id, title: p.title, content: p.content, type: p.type });
+        const isDirty =
+          localTitle !== baselineRef.current.title ||
+          localContent !== baselineRef.current.content ||
+          localType !== baselineRef.current.type;
 
-        // 只有當這張卡片真的換成另一筆提示詞（id 改變）時，才用 Firestore 的值覆蓋本地輸入框。
-        // 否則（id 沒變，只是因為排序、其他卡片變動等原因觸發了 onSnapshot），保留使用者正在輸入但尚未按「儲存變更」的內容，
-        // 避免拖拉排序或別處的資料同步把還沒存檔的文字蓋掉。
-        if (lastSyncedIdRef.current !== p.id) {
-          lastSyncedIdRef.current = p.id;
+        if (!isDirty && (
+          baselineRef.current.id !== p.id ||
+          baselineRef.current.title !== p.title ||
+          baselineRef.current.content !== p.content ||
+          baselineRef.current.type !== p.type
+        )) {
+          // 目前沒有未儲存的編輯中內容，才允許用最新的 Firestore 資料同步畫面（例如講師在別的分頁/裝置改了這張卡片）。
+          baselineRef.current = { id: p.id, title: p.title, content: p.content, type: p.type };
           setLocalTitle(p.title);
           setLocalContent(p.content);
           setLocalType(p.type);
@@ -530,7 +545,10 @@
               onChange={(e) => setLocalContent(e.target.value)} 
             />
             <div className="mt-4 flex justify-end">
-              <button onClick={() => saveToDb(p.id, { title: localTitle, content: localContent, type: localType })} className={`flex items-center gap-2 px-6 py-2.5 rounded-full font-black text-sm transition-all shadow-md ${savingId === p.id ? 'bg-green-500 text-white scale-95' : 'bg-[#5E35B1] text-white hover:bg-[#4527A0]'}`}>
+              <button onClick={() => {
+                baselineRef.current = { id: p.id, title: localTitle, content: localContent, type: localType };
+                saveToDb(p.id, { title: localTitle, content: localContent, type: localType });
+              }} className={`flex items-center gap-2 px-6 py-2.5 rounded-full font-black text-sm transition-all shadow-md ${savingId === p.id ? 'bg-green-500 text-white scale-95' : 'bg-[#5E35B1] text-white hover:bg-[#4527A0]'}`}>
                 {savingId === p.id ? <><Check size={16} /> 已儲存！</> : <><Save size={16} /> 儲存變更</>}
               </button>
             </div>
@@ -748,18 +766,24 @@
         return sessions.find(s => s.code === urlSessionCode) || null; // null = 代碼錯誤/查無場次
       }, [urlSessionCode, sessions]);
 
+      const sortPrompts = (a, b) =>
+        (a.order ?? 0) - (b.order ?? 0) ||
+        (a.createdAt ?? 0) - (b.createdAt ?? 0) ||
+        (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
       const studentPrompts = useMemo(() => {
         if (urlSessionCode === null || urlSessionCode === undefined) {
           // 沒有 session 參數：維持舊行為，顯示所有已解鎖（含未分類）
-          return [...prompts].filter(p => p.isUnlocked).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+          return [...prompts].filter(p => p.isUnlocked).sort(sortPrompts);
         }
         if (!matchedSession) return [];
         return prompts
           .filter(p => p.sessionId === matchedSession.id && p.isUnlocked)
-          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+          .sort(sortPrompts);
       }, [prompts, matchedSession, urlSessionCode]);
 
       const invalidSessionCode = urlSessionCode && matchedSession === null;
+
 
       return (
         <div className={`min-h-screen bg-[#F8FAFC] text-[#334155] font-sans transition-all ${!_ds ? 'select-none' : ''}`}>
