@@ -1,0 +1,872 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daphne's Prompt Flow</title>
+  
+  <!-- 1. 最優先載入：Import Map 宣告，解決 react/jsx-runtime 找不到的問題 -->
+  <script type="importmap">
+    {
+      "imports": {
+        "react": "https://esm.sh/react@18.2.0",
+        "react-dom/client": "https://esm.sh/react-dom@18.2.0/client",
+        "react/jsx-runtime": "https://esm.sh/react@18.2.0/jsx-runtime",
+        "lucide-react": "https://esm.sh/lucide-react@0.292.0?deps=react@18.2.0",
+        "firebase/app": "https://www.gstatic.com/firebasejs/10.7.1/firebase-app.js",
+        "firebase/firestore": "https://www.gstatic.com/firebasejs/10.7.1/firebase-firestore.js",
+        "firebase/auth": "https://www.gstatic.com/firebasejs/10.7.1/firebase-auth.js"
+      }
+    }
+  </script>
+  
+  <!-- 2. 載入 Tailwind CSS 與 Babel 編譯器 -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <style>
+    .perspective-1000 { perspective: 1000px; }
+    .transform-style-3d { transform-style: preserve-3d; }
+    .backface-hidden { backface-visibility: hidden; }
+    .rotate-y-180 { transform: rotateY(180deg); }
+    .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+    .custom-scrollbar::-webkit-scrollbar-thumb { background: #D1C4E9; border-radius: 30px; }
+    @keyframes shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-10px); } 75% { transform: translateX(10px); } }
+    .animate-shake { animation: shake 0.2s ease-in-out 0s 2; }
+    
+    body, html { margin: 0; padding: 0; height: 100%; }
+    #root { height: 100%; overflow-y: auto; }
+
+    .drag-ghost { opacity: 0.35; }
+    .drag-over-top { box-shadow: inset 0 4px 0 0 #5E35B1; }
+    .drag-over-bottom { box-shadow: inset 0 -4px 0 0 #5E35B1; }
+    .drag-handle { cursor: grab; touch-action: none; }
+    .drag-handle:active { cursor: grabbing; }
+  </style>
+</head>
+<body>
+  <div id="root"></div>
+
+  <script type="text/babel" data-type="module">
+    import React, { useState, useEffect, useMemo, useRef } from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { initializeApp } from 'firebase/app';
+    import { 
+      getFirestore, collection, doc, setDoc, onSnapshot, 
+      updateDoc, deleteDoc, addDoc, writeBatch, query, where
+    } from 'firebase/firestore';
+    import { 
+      getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged 
+    } from 'firebase/auth';
+    import { 
+      Lock, Unlock, Plus, Trash2, Copy, Settings, 
+      Check, Sparkles, X, ShieldAlert, Save, ChevronLeft, ChevronRight, ExternalLink,
+      Calendar, Link as LinkIcon, GripVertical, ArrowLeft, Inbox
+    } from 'lucide-react';
+
+    let firebaseConfig;
+    let appId;
+    
+    if (typeof window !== 'undefined' && typeof window.__firebase_config !== 'undefined') {
+      firebaseConfig = JSON.parse(window.__firebase_config);
+      appId = typeof window.__app_id !== 'undefined' ? window.__app_id : 'daphne-prompt-flow';
+    } else {
+      firebaseConfig = {
+        apiKey: "AIzaSyBDFTEVRS-bGPb7iIZplx2vn2gn4bOmkD0",
+        authDomain: "promptwall-12408.firebaseapp.com",
+        projectId: "promptwall-12408",
+        storageBucket: "promptwall-12408.firebasestorage.app",
+        messagingSenderId: "519365515978",
+        appId: "1:519365515978:web:df85f5848d17d434943233",
+        measurementId: "G-22004FQVQ5"
+      };
+      appId = 'daphne-prompt-flow-standalone';
+    }
+    
+    const app = initializeApp(firebaseConfig);
+    const auth = getAuth(app);
+    const db = getFirestore(app);
+
+    const _A = "Daphne Lin";
+    const LEGACY_SESSION_ID = "__legacy__";
+
+    // 從網址讀取 ?session=xxx
+    function getSessionFromUrl() {
+      try {
+        const params = new URLSearchParams(window.location.search);
+        return params.get('session');
+      } catch (e) {
+        return null;
+      }
+    }
+
+    // 產生簡短、好打字、好分享的場次代碼
+    function genSessionCode() {
+      const chars = 'abcdefghjkmnpqrstuvwxyz23456789';
+      let s = '';
+      for (let i = 0; i < 6; i++) s += chars[Math.floor(Math.random() * chars.length)];
+      return s;
+    }
+
+    function buildSessionLink(code) {
+      const url = new URL(window.location.href);
+      url.search = '';
+      url.hash = '';
+      url.searchParams.set('session', code);
+      return url.toString();
+    }
+
+    function App() {
+      const [user, setUser] = useState(null);
+      const [sessions, setSessions] = useState([]);
+      const [prompts, setPrompts] = useState([]);
+      const [_ds, set_ds] = useState(false);
+      const [showModal, setShowModal] = useState(false);
+      const [val, setVal] = useState('');
+      const [err, setErr] = useState(false);
+      const [count, setCount] = useState(0);
+      const [fb, setFb] = useState(null);
+      const [sA, setSA] = useState(false);
+      const [savingId, setSavingId] = useState(null);
+      const [activeSessionId, setActiveSessionId] = useState(null); // 講師主控台目前正在編輯哪個場次
+
+      const [sysMsg, setSysMsg] = useState({ text: '', type: 'info' });
+      const [confirmDeleteId, setConfirmDeleteId] = useState(null);
+      const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState(null);
+      const [newSessionName, setNewSessionName] = useState('');
+      const [showNewSessionInput, setShowNewSessionInput] = useState(false);
+
+      const urlSessionCode = useMemo(() => getSessionFromUrl(), []);
+
+      const showMsg = (text, type = 'info') => {
+        setSysMsg({ text, type });
+        setTimeout(() => setSysMsg({ text: '', type: 'info' }), 5000);
+      };
+
+      useEffect(() => {
+        const init = async () => {
+          try {
+            if (typeof window !== 'undefined' && typeof window.__initial_auth_token !== 'undefined' && window.__initial_auth_token) {
+              await signInWithCustomToken(auth, window.__initial_auth_token);
+            } else {
+              await signInAnonymously(auth);
+            }
+          } catch (e) {
+            console.error("Auth init failed", e);
+            showMsg(`⚠️ 登入失敗 (${e.code}): 請去 Firebase 開啟匿名登入`, 'error');
+          }
+        };
+        init();
+        const unsub = onAuthStateChanged(auth, setUser);
+        return () => unsub();
+      }, []);
+
+      useEffect(() => {
+        if (!user) return;
+        try {
+          const sRef = collection(db, 'artifacts', appId, 'public', 'data', 'sessions');
+          const uS = onSnapshot(sRef, (s) => {
+            setSessions(s.docs.map(d => ({ id: d.id, ...d.data() })));
+          }, (err) => {
+            console.log(err);
+          });
+
+          const pRef = collection(db, 'artifacts', appId, 'public', 'data', 'prompts');
+          const uP = onSnapshot(pRef, (s) => {
+            setPrompts(s.docs.map(d => ({ id: d.id, ...d.data() })));
+          }, (err) => {
+             console.log(err);
+             if(err.code === 'permission-denied') {
+                 showMsg("❌ 權限不足：您尚未在 Firebase 按下「發佈 (Publish)」規則喔！", 'error');
+             } else {
+                 showMsg(`❌ 資料庫錯誤：${err.code}`, 'error');
+             }
+          });
+          
+          return () => { uP(); uS(); };
+        } catch(e) {
+          console.error("Firestore setup failed", e);
+        }
+      }, [user]);
+
+      // 把沒有 sessionId 的舊提示詞，自動視為「未分類場次」
+      const legacyPromptsExist = useMemo(() => prompts.some(p => !p.sessionId), [prompts]);
+
+      const allSessionsWithLegacy = useMemo(() => {
+        const list = [...sessions];
+        if (legacyPromptsExist) {
+          list.push({ id: LEGACY_SESSION_ID, name: '未分類（舊資料）', code: null, isLegacy: true, createdAt: 0 });
+        }
+        return list.sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0));
+      }, [sessions, legacyPromptsExist]);
+
+      useEffect(() => {
+        if (_ds) return; 
+
+        const block = (e) => {
+          if (e.target.closest('.copy-allowed')) return;
+          e.preventDefault();
+          setSA(true);
+          setTimeout(() => setSA(false), 3000);
+          return false;
+        };
+
+        const handleKey = (e) => {
+          if (e.keyCode === 123) return block(e);
+          if (e.ctrlKey && e.shiftKey && (e.keyCode === 73 || e.keyCode === 74 || e.keyCode === 67)) return block(e);
+          if (e.ctrlKey && (e.keyCode === 85 || e.keyCode === 83 || e.keyCode === 67)) return block(e);
+        };
+
+        document.addEventListener('contextmenu', block);
+        document.addEventListener('keydown', handleKey);
+        return () => {
+          document.removeEventListener('contextmenu', block);
+          document.removeEventListener('keydown', handleKey);
+        };
+      }, [_ds]);
+
+      const hTC = () => {
+        if (_ds) { set_ds(false); setActiveSessionId(null); return; }
+        const nC = count + 1;
+        if (nC >= 5) { setShowModal(true); setCount(0); }
+        else { setCount(nC); setTimeout(() => setCount(0), 2000); }
+      };
+
+      const hPS = (e) => {
+        e.preventDefault();
+        const cleanInput = val.toLowerCase().replace(/\s+/g, '');
+        if (cleanInput === 'hrs0930') {
+          set_ds(true);
+          setShowModal(false);
+          setVal('');
+          setErr(false);
+        } else {
+          setErr(true);
+          setTimeout(() => setErr(false), 2000);
+        }
+      };
+
+      // ---------- 場次管理 ----------
+
+      const createSession = async () => {
+        if (!user) {
+          showMsg("⚠️ 尚未連線：請確認 Firebase 匿名登入是否有啟用！", 'info');
+          return;
+        }
+        const name = newSessionName.trim();
+        if (!name) {
+          showMsg("⚠️ 請輸入場次名稱", 'info');
+          return;
+        }
+        try {
+          const code = genSessionCode();
+          await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'sessions'), {
+            name,
+            code,
+            createdAt: Date.now()
+          });
+          setNewSessionName('');
+          setShowNewSessionInput(false);
+          showMsg("✅ 場次建立成功！", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 建立場次失敗：請確認 Firebase 規則是否正確發佈！`, 'error');
+        }
+      };
+
+      const renameSession = async (id, name) => {
+        try {
+          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sessions', id), { name });
+          showMsg("✅ 場次名稱已更新", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 更新失敗 (${error.code})`, 'error');
+        }
+      };
+
+      const executeDeleteSession = async () => {
+        if (!confirmDeleteSessionId) return;
+        try {
+          // 刪除場次內所有提示詞
+          const toDelete = prompts.filter(p => p.sessionId === confirmDeleteSessionId);
+          const batch = writeBatch(db);
+          toDelete.forEach(p => {
+            batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'prompts', p.id));
+          });
+          batch.delete(doc(db, 'artifacts', appId, 'public', 'data', 'sessions', confirmDeleteSessionId));
+          await batch.commit();
+          setConfirmDeleteSessionId(null);
+          if (activeSessionId === confirmDeleteSessionId) setActiveSessionId(null);
+          showMsg("🗑️ 場次與其提示詞已刪除", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 刪除失敗 (${error.code})`, 'error');
+          setConfirmDeleteSessionId(null);
+        }
+      };
+
+      // ---------- 提示詞管理 ----------
+
+      const promptsForSession = (sessionId) => {
+        const list = prompts.filter(p => sessionId === LEGACY_SESSION_ID ? !p.sessionId : p.sessionId === sessionId);
+        return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+      };
+
+      const aP = async (sessionId) => {
+        if (!user) {
+          showMsg("⚠️ 尚未連線：請確認 Firebase 匿名登入是否有啟用！", 'info');
+          return;
+        }
+        try {
+          const newOrder = promptsForSession(sessionId).length;
+          await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'prompts'), {
+            title: "新提示詞", 
+            content: "請在此輸入內容...", 
+            type: "Gemini", 
+            isUnlocked: false, 
+            createdAt: Date.now(), 
+            order: newOrder,
+            author: _A,
+            sessionId: sessionId === LEGACY_SESSION_ID ? null : sessionId
+          });
+          showMsg("✅ 成功建立新提示詞卡片！", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 新增失敗：請確認 Firebase 規則是否正確發佈！`, 'error');
+        }
+      };
+
+      const saveToDb = async (id, data) => {
+        try {
+          setSavingId(id);
+          await updateDoc(doc(db, 'artifacts', appId, 'public', 'data', 'prompts', id), data);
+          setTimeout(() => setSavingId(null), 1000);
+          showMsg("✅ 儲存成功！", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 儲存失敗 (${error.code})`, 'error');
+          setSavingId(null);
+        }
+      };
+
+      const dP = (id) => { setConfirmDeleteId(id); };
+
+      const executeDelete = async () => {
+        if (!confirmDeleteId) return;
+        try {
+          await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'prompts', confirmDeleteId));
+          setConfirmDeleteId(null);
+          showMsg("🗑️ 提示詞已成功刪除", "success");
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 刪除失敗 (${error.code})`, 'error');
+          setConfirmDeleteId(null);
+        }
+      };
+
+      const hC = async (text, id) => {
+        try {
+          const el = document.createElement("textarea");
+          el.value = text;
+          document.body.appendChild(el);
+          el.select();
+          document.execCommand('copy');
+          document.body.removeChild(el);
+          setFb(id);
+          setTimeout(() => setFb(null), 2000);
+        } catch (err) {
+          console.error("複製失敗", err);
+        }
+      };
+
+      // 將某場次提示詞陣列依新順序寫回 Firestore
+      const persistOrder = async (orderedList) => {
+        try {
+          const batch = writeBatch(db);
+          orderedList.forEach((item, index) => {
+            batch.update(doc(db, 'artifacts', appId, 'public', 'data', 'prompts', item.id), { order: index });
+          });
+          await batch.commit();
+        } catch (error) {
+          console.error(error);
+          showMsg(`❌ 排序更新失敗 (${error.code})`, 'error');
+        }
+      };
+
+      const handleMove = (sessionId, id, direction) => {
+        const list = promptsForSession(sessionId);
+        const currentIndex = list.findIndex(p => p.id === id);
+        if (direction === 'up' && currentIndex > 0) {
+          const temp = list[currentIndex - 1];
+          list[currentIndex - 1] = list[currentIndex];
+          list[currentIndex] = temp;
+        } else if (direction === 'down' && currentIndex < list.length - 1) {
+          const temp = list[currentIndex + 1];
+          list[currentIndex + 1] = list[currentIndex];
+          list[currentIndex] = temp;
+        } else {
+          return;
+        }
+        persistOrder(list);
+      };
+
+      // 拖拉排序：重新插入到目標位置後整體 reindex
+      const handleReorderByDrag = (sessionId, draggedId, targetId) => {
+        if (draggedId === targetId) return;
+        const list = promptsForSession(sessionId);
+        const fromIndex = list.findIndex(p => p.id === draggedId);
+        const toIndex = list.findIndex(p => p.id === targetId);
+        if (fromIndex === -1 || toIndex === -1) return;
+        const newList = [...list];
+        const [moved] = newList.splice(fromIndex, 1);
+        newList.splice(toIndex, 0, moved);
+        persistOrder(newList);
+      };
+
+      // ---------- 拖拉用 hook（卡片本身） ----------
+      function useDragReorder(sessionId) {
+        const dragIdRef = useRef(null);
+        const [dragOverInfo, setDragOverInfo] = useState({ id: null, pos: null });
+
+        const onDragStart = (e, id) => {
+          dragIdRef.current = id;
+          e.dataTransfer.effectAllowed = 'move';
+          try { e.dataTransfer.setData('text/plain', id); } catch (err) {}
+        };
+        const onDragOver = (e, id) => {
+          e.preventDefault();
+          const rect = e.currentTarget.getBoundingClientRect();
+          const isAbove = (e.clientY - rect.top) < rect.height / 2;
+          setDragOverInfo({ id, pos: isAbove ? 'top' : 'bottom' });
+        };
+        const onDragLeave = (e, id) => {
+          setDragOverInfo((prev) => prev.id === id ? { id: null, pos: null } : prev);
+        };
+        const onDrop = (e, targetId) => {
+          e.preventDefault();
+          const draggedId = dragIdRef.current;
+          setDragOverInfo({ id: null, pos: null });
+          if (!draggedId || draggedId === targetId) return;
+          handleReorderByDrag(sessionId, draggedId, targetId);
+          dragIdRef.current = null;
+        };
+        const onDragEnd = () => {
+          dragIdRef.current = null;
+          setDragOverInfo({ id: null, pos: null });
+        };
+
+        return { dragIdRef, dragOverInfo, onDragStart, onDragOver, onDragLeave, onDrop, onDragEnd };
+      }
+
+      const AdminCard = ({ p, index, total, dragApi }) => {
+        const [localTitle, setLocalTitle] = useState(p.title);
+        const [localContent, setLocalContent] = useState(p.content);
+        const [localType, setLocalType] = useState(p.type);
+
+        const isDragOver = dragApi.dragOverInfo.id === p.id;
+        const dragOverClass = isDragOver
+          ? (dragApi.dragOverInfo.pos === 'top' ? 'drag-over-top' : 'drag-over-bottom')
+          : '';
+
+        return (
+          <div
+            className={`bg-white/90 p-6 rounded-[2rem] border border-[#D1C4E9] shadow-xl backdrop-blur-sm flex flex-col h-full transition-all ${dragOverClass}`}
+            onDragOver={(e) => dragApi.onDragOver(e, p.id)}
+            onDragLeave={(e) => dragApi.onDragLeave(e, p.id)}
+            onDrop={(e) => dragApi.onDrop(e, p.id)}
+          >
+            <div className="flex flex-wrap gap-3 items-center justify-between mb-4">
+              <div className="flex flex-grow gap-2 items-center">
+                <div
+                  className="drag-handle text-gray-300 hover:text-[#5E35B1] transition-colors px-1"
+                  draggable
+                  onDragStart={(e) => dragApi.onDragStart(e, p.id)}
+                  onDragEnd={dragApi.onDragEnd}
+                  title="拖曳調整順序"
+                >
+                  <GripVertical size={20} />
+                </div>
+                <select 
+                  value={localType} 
+                  onChange={(e) => setLocalType(e.target.value)}
+                  className="bg-[#EDE7F6] text-[#5E35B1] text-xs font-black p-2 rounded-xl outline-none"
+                >
+                  <option value="Gemini">Gemini</option>
+                  <option value="NotebookLM">NotebookLM</option>
+                  <option value="通知">通知</option>
+                </select>
+                <input 
+                  className="font-black text-[#5E35B1] bg-transparent flex-grow outline-none text-lg min-w-[100px]" 
+                  value={localTitle} 
+                  onChange={(e) => setLocalTitle(e.target.value)} 
+                />
+              </div>
+              <div className="flex gap-2 items-center">
+                <div className="flex bg-[#F1F5F9] rounded-xl overflow-hidden shadow-sm border border-gray-100">
+                  <button onClick={() => handleMove(p.sessionId ?? LEGACY_SESSION_ID, p.id, 'up')} disabled={index === 0} className="p-1.5 text-gray-500 hover:bg-[#E2E8F0] hover:text-[#5E35B1] transition-colors disabled:opacity-30 disabled:cursor-not-allowed"><ChevronLeft size={18} /></button>
+                  <div className="px-1 py-1.5 text-xs font-black text-[#5E35B1] border-x border-gray-200 flex items-center justify-center min-w-[28px]">{index + 1}</div>
+                  <button onClick={() => handleMove(p.sessionId ?? LEGACY_SESSION_ID, p.id, 'down')} disabled={index === total - 1} className="p-1.5 text-gray-500 hover:bg-[#E2E8F0] hover:text-[#5E35B1] transition-colors disabled:opacity-30 disabled:cursor-not-allowed"><ChevronRight size={18} /></button>
+                </div>
+                <button onClick={() => saveToDb(p.id, { isUnlocked: !p.isUnlocked })} className={`p-2 rounded-full shadow-sm transition-all ml-1 ${p.isUnlocked ? 'bg-green-500 text-white' : 'bg-gray-200 text-gray-500'}`}>
+                  {p.isUnlocked ? <Unlock size={18}/> : <Lock size={18}/>}
+                </button>
+                <button onClick={() => dP(p.id)} className="p-2 text-red-400 hover:bg-red-50 rounded-full transition-colors"><Trash2 size={18}/></button>
+              </div>
+            </div>
+            <textarea 
+              className="w-full bg-gray-50/50 p-4 rounded-2xl text-sm flex-grow outline-none border border-transparent focus:border-[#D1C4E9] font-medium leading-relaxed resize-none min-h-[150px]" 
+              value={localContent} 
+              onChange={(e) => setLocalContent(e.target.value)} 
+            />
+            <div className="mt-4 flex justify-end">
+              <button onClick={() => saveToDb(p.id, { title: localTitle, content: localContent, type: localType })} className={`flex items-center gap-2 px-6 py-2.5 rounded-full font-black text-sm transition-all shadow-md ${savingId === p.id ? 'bg-green-500 text-white scale-95' : 'bg-[#5E35B1] text-white hover:bg-[#4527A0]'}`}>
+                {savingId === p.id ? <><Check size={16} /> 已儲存！</> : <><Save size={16} /> 儲存變更</>}
+              </button>
+            </div>
+          </div>
+        );
+      };
+
+      const PromptCard = ({ p }) => {
+        let typeStyles = 'bg-gray-50 text-gray-500';
+        let textOnlyStyle = 'text-gray-500';
+        if (p.type === 'Gemini') {
+          typeStyles = 'bg-blue-50 text-blue-500'; textOnlyStyle = 'text-blue-500';
+        } else if (p.type === 'NotebookLM') {
+          typeStyles = 'bg-emerald-50 text-emerald-600'; textOnlyStyle = 'text-emerald-600';
+        } else if (p.type === '通知') {
+          typeStyles = 'bg-orange-100 text-orange-600'; textOnlyStyle = 'text-orange-600';
+        }
+
+        return (
+          <div className="relative h-[360px] perspective-1000">
+            <div className={`relative w-full h-full transition-all duration-700 transform-style-3d ${p.isUnlocked?'rotate-y-180 shadow-2xl':'shadow-md'}`}>
+              <div className="absolute inset-0 backface-hidden bg-white/90 rounded-[2.5rem] border-2 border-dashed border-[#D1C4E9] flex flex-col items-center justify-center p-8">
+                <div className={`absolute top-6 left-6 px-3 py-1 rounded-full text-[10px] font-black uppercase ${typeStyles}`}>{p.type}</div>
+                <div className="mb-6 text-[#D1C4E9] animate-pulse"><Lock size={48} /></div>
+                <h3 className="text-[#90A4AE] font-black text-xl tracking-tight">{p.title}</h3>
+              </div>
+              <div className="absolute inset-0 backface-hidden rotate-y-180 bg-white rounded-[2.5rem] border border-[#D1C4E9] flex flex-col p-8 overflow-hidden">
+                <div className="flex justify-between items-start mb-4 gap-2">
+                  <div className="flex-grow">
+                    <span className={`text-[10px] font-black uppercase ${textOnlyStyle}`}>{p.type}</span>
+                    <h3 className="text-[#4527A0] font-black text-xl leading-tight">{p.title}</h3>
+                  </div>
+                  <div className="flex flex-col gap-1.5 shrink-0 items-end">
+                    <button onClick={() => hC(p.content, p.id)} className="flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#F3E5F5] text-[#7E57C2] rounded-xl shadow-sm hover:bg-[#E1BEE7] active:scale-95 transition-all copy-allowed font-bold text-xs whitespace-nowrap w-full">
+                      {fb===p.id ? <><Check size={14} className="text-green-500"/>已複製</> : <><Copy size={14}/>複製提示</>}
+                    </button>
+                    {(p.type === 'Gemini' || p.type === 'NotebookLM') && (
+                      <button onClick={() => { hC(p.content, p.id); window.open(p.type === 'Gemini' ? 'https://gemini.google.com/app' : 'https://notebooklm.google.com/', '_blank'); }} className={`flex items-center justify-center gap-1 px-3 py-1.5 text-white rounded-xl shadow-sm hover:opacity-90 active:scale-95 transition-all copy-allowed font-bold text-xs whitespace-nowrap w-full ${p.type === 'Gemini' ? 'bg-[#2196F3]' : 'bg-[#10B981]'}`}>
+                        <ExternalLink size={14} /> 去貼上
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="flex-grow overflow-y-auto custom-scrollbar bg-gray-50/50 p-5 rounded-[1.5rem] border border-gray-100/50">
+                  <p className="text-sm text-[#546E7A] leading-relaxed whitespace-pre-wrap font-medium">{p.content}</p>
+                </div>
+                <div className="mt-4 text-[9px] font-black text-[#B0BEC5] italic text-right tracking-widest">PROMPT BY DAPHNE LIN</div>
+              </div>
+            </div>
+          </div>
+        );
+      };
+
+      // ---------- 講師：場次清單選擇畫面 ----------
+      const SessionListView = () => {
+        const [editingId, setEditingId] = useState(null);
+        const [editingName, setEditingName] = useState('');
+        const [copiedSessionId, setCopiedSessionId] = useState(null);
+
+        const copyLink = (session) => {
+          if (!session.code) return;
+          const link = buildSessionLink(session.code);
+          const el = document.createElement("textarea");
+          el.value = link;
+          document.body.appendChild(el);
+          el.select();
+          document.execCommand('copy');
+          document.body.removeChild(el);
+          setCopiedSessionId(session.id);
+          setTimeout(() => setCopiedSessionId(null), 2000);
+        };
+
+        return (
+          <div className="animate-in fade-in slide-in-from-top-8 duration-500 w-full">
+            <div className="flex items-center justify-between gap-3 mb-10 flex-wrap">
+              <div className="flex items-center gap-3 text-[#5E35B1]">
+                <div className="p-3 bg-[#EDE7F6] rounded-2xl"><Calendar size={28} /></div>
+                <div>
+                  <h2 className="text-2xl font-black">研習場次管理</h2>
+                  <p className="text-xs font-bold text-gray-500 mt-1">建立場次後即可取得專屬連結，貼到該場次簡報上分享給學員</p>
+                </div>
+              </div>
+              {!showNewSessionInput ? (
+                <button onClick={() => setShowNewSessionInput(true)} className="bg-[#5E35B1] text-white px-6 py-2.5 rounded-full text-xs font-black shadow-xl shadow-[#5E35B1]/30 hover:-translate-y-0.5 transition-all">
+                  <Plus size={16} className="inline mr-1"/> 新增場次
+                </button>
+              ) : (
+                <div className="flex gap-2 items-center bg-white p-2 rounded-full shadow-md border border-[#D1C4E9]">
+                  <input
+                    autoFocus
+                    value={newSessionName}
+                    onChange={(e) => setNewSessionName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') createSession(); if (e.key === 'Escape') { setShowNewSessionInput(false); setNewSessionName(''); } }}
+                    placeholder="例如：GEG Tainan 7/3 場"
+                    className="px-4 py-2 rounded-full outline-none text-sm font-bold bg-[#F1F5F9] min-w-[200px]"
+                  />
+                  <button onClick={createSession} className="bg-[#5E35B1] text-white p-2.5 rounded-full hover:bg-[#4527A0]"><Check size={16}/></button>
+                  <button onClick={() => { setShowNewSessionInput(false); setNewSessionName(''); }} className="text-gray-400 p-2.5 rounded-full hover:bg-gray-100"><X size={16}/></button>
+                </div>
+              )}
+            </div>
+
+            {allSessionsWithLegacy.length === 0 ? (
+              <div className="text-center py-32">
+                <div className="inline-block p-8 bg-white rounded-[3rem] shadow-xl mb-6 text-[#D1C4E9]"><Calendar size={56} /></div>
+                <p className="text-[#64748B] font-black text-lg">還沒有任何研習場次</p>
+                <p className="text-gray-400 text-xs mt-2 font-bold">點擊右上角「新增場次」開始建立第一場吧！</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {allSessionsWithLegacy.map(session => {
+                  const count = promptsForSession(session.id).length;
+                  return (
+                    <div key={session.id} className={`bg-white/90 p-6 rounded-[2rem] border shadow-lg backdrop-blur-sm flex flex-col gap-4 ${session.isLegacy ? 'border-orange-200' : 'border-[#D1C4E9]'}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        {editingId === session.id ? (
+                          <input
+                            autoFocus
+                            value={editingName}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            onBlur={() => { renameSession(session.id, editingName.trim() || session.name); setEditingId(null); }}
+                            onKeyDown={(e) => { if (e.key === 'Enter') { renameSession(session.id, editingName.trim() || session.name); setEditingId(null); } }}
+                            className="font-black text-[#4527A0] text-lg bg-[#F1F5F9] rounded-xl px-3 py-1 outline-none flex-grow"
+                          />
+                        ) : (
+                          <h3
+                            className={`font-black text-lg leading-tight flex-grow ${session.isLegacy ? 'text-orange-500' : 'text-[#4527A0] cursor-pointer hover:underline'}`}
+                            onClick={() => { if (!session.isLegacy) { setEditingId(session.id); setEditingName(session.name); } }}
+                            title={session.isLegacy ? '' : '點擊重新命名'}
+                          >
+                            {session.isLegacy && <Inbox size={16} className="inline mr-1 -mt-1" />}
+                            {session.name}
+                          </h3>
+                        )}
+                        {!session.isLegacy && (
+                          <button onClick={() => setConfirmDeleteSessionId(session.id)} className="p-1.5 text-red-300 hover:bg-red-50 hover:text-red-500 rounded-full transition-colors shrink-0"><Trash2 size={16}/></button>
+                        )}
+                      </div>
+
+                      <p className="text-xs font-bold text-gray-400">{count} 張提示詞卡片</p>
+
+                      {session.isLegacy ? (
+                        <p className="text-[11px] text-orange-400 font-bold leading-relaxed">
+                          這是改版前的舊資料，沒有專屬連結。建議將卡片內容搬移到新場次，或直接刪除單張卡片整理乾淨。
+                        </p>
+                      ) : (
+                        <div className="flex items-center gap-2 bg-[#F8FAFC] rounded-xl p-2.5 border border-gray-100">
+                          <LinkIcon size={14} className="text-gray-400 shrink-0" />
+                          <span className="text-[11px] text-gray-500 font-mono truncate flex-grow">{buildSessionLink(session.code)}</span>
+                          <button onClick={() => copyLink(session)} className="shrink-0 text-[10px] font-black bg-[#5E35B1] text-white px-3 py-1.5 rounded-lg hover:bg-[#4527A0] transition-colors whitespace-nowrap">
+                            {copiedSessionId === session.id ? '已複製！' : '複製連結'}
+                          </button>
+                        </div>
+                      )}
+
+                      <button onClick={() => setActiveSessionId(session.id)} className="mt-1 w-full bg-[#EDE7F6] text-[#5E35B1] font-black text-sm py-3 rounded-2xl hover:bg-[#D1C4E9] transition-colors">
+                        管理這場的提示詞 →
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      // ---------- 講師：單一場次的提示詞編輯畫面 ----------
+      const SessionEditorView = ({ sessionId }) => {
+        const session = allSessionsWithLegacy.find(s => s.id === sessionId);
+        const list = promptsForSession(sessionId);
+        const dragApi = useDragReorder(sessionId);
+
+        if (!session) return null;
+
+        return (
+          <div className="animate-in fade-in slide-in-from-top-8 duration-500 w-full">
+            <div className="flex items-center justify-between gap-3 mb-10 flex-wrap">
+              <div className="flex items-center gap-3 text-[#5E35B1]">
+                <button onClick={() => setActiveSessionId(null)} className="p-3 bg-[#EDE7F6] rounded-2xl hover:bg-[#D1C4E9] transition-colors">
+                  <ArrowLeft size={24} />
+                </button>
+                <div>
+                  <h2 className="text-2xl font-black">{session.name}</h2>
+                  <p className="text-xs font-bold text-gray-500 mt-1">
+                    {session.isLegacy ? '舊資料，沒有專屬連結' : `學員連結：${buildSessionLink(session.code)}`}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => aP(sessionId)} className="bg-[#5E35B1] text-white px-6 py-2.5 rounded-full text-xs font-black shadow-xl shadow-[#5E35B1]/30 hover:-translate-y-0.5 transition-all">
+                <Plus size={16} className="inline mr-1"/> 新增提示詞
+              </button>
+            </div>
+
+            {list.length === 0 ? (
+              <div className="text-center py-32">
+                <div className="inline-block p-8 bg-white rounded-[3rem] shadow-xl mb-6 text-[#D1C4E9]"><Sparkles size={56} /></div>
+                <p className="text-[#64748B] font-black text-lg">這個場次還沒有提示詞卡片</p>
+                <p className="text-gray-400 text-xs mt-2 font-bold">點擊右上角「新增提示詞」開始建立吧！</p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                {list.map((p, index) => (
+                  <AdminCard key={p.id} p={p} index={index} total={list.length} dragApi={dragApi} />
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      };
+
+      // ---------- 學員視角：依場次代碼過濾 ----------
+      const matchedSession = useMemo(() => {
+        if (!urlSessionCode) return undefined; // 沒帶代碼：顯示全部已解鎖（向下相容舊連結）
+        return sessions.find(s => s.code === urlSessionCode) || null; // null = 代碼錯誤/查無場次
+      }, [urlSessionCode, sessions]);
+
+      const studentPrompts = useMemo(() => {
+        if (urlSessionCode === null || urlSessionCode === undefined) {
+          // 沒有 session 參數：維持舊行為，顯示所有已解鎖（含未分類）
+          return [...prompts].filter(p => p.isUnlocked).sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+        }
+        if (!matchedSession) return [];
+        return prompts
+          .filter(p => p.sessionId === matchedSession.id && p.isUnlocked)
+          .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.createdAt - b.createdAt);
+      }, [prompts, matchedSession, urlSessionCode]);
+
+      const invalidSessionCode = urlSessionCode && matchedSession === null;
+
+      return (
+        <div className={`min-h-screen bg-[#F8FAFC] text-[#334155] font-sans transition-all ${!_ds ? 'select-none' : ''}`}>
+          <div className="fixed inset-0 pointer-events-none opacity-[0.03] bg-[radial-gradient(#4527A0_1px,transparent_1px)] bg-[size:24px_24px]"></div>
+
+          <header className="sticky top-0 z-40 bg-white/70 backdrop-blur-xl px-8 py-6 border-b border-[#D1C4E9]/30">
+            <div className="max-w-6xl mx-auto flex flex-col md:flex-row justify-between items-center gap-4">
+              <div onClick={hTC} className="cursor-pointer select-none group text-center md:text-left">
+                <h1 className="text-2xl md:text-3xl font-black tracking-tighter bg-gradient-to-r from-[#673AB7] to-[#F06292] bg-clip-text text-transparent">Daphne's Prompt Flow</h1>
+                <p className="text-[10px] text-[#94A3B8] font-black tracking-[0.3em] uppercase mt-1">
+                  {matchedSession ? matchedSession.name : 'Real-time AI Sync Platform'}
+                </p>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-6xl mx-auto px-8 py-12 relative z-10">
+            {_ds ? (
+              activeSessionId ? <SessionEditorView sessionId={activeSessionId} /> : <SessionListView />
+            ) : (
+              <div className="animate-in fade-in duration-1000">
+                {invalidSessionCode ? (
+                  <div className="col-span-full text-center py-40">
+                    <div className="inline-block p-10 bg-white rounded-[3rem] shadow-2xl mb-8 text-[#FFB74D]"><ShieldAlert size={64} /></div>
+                    <p className="text-[#64748B] font-black text-xl">找不到這個研習場次</p>
+                    <p className="text-gray-400 text-xs mt-2 font-bold">請確認連結是否正確，或聯絡講師確認場次連結</p>
+                  </div>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-10">
+                    {studentPrompts.length === 0 ? (
+                      <div className="col-span-full text-center py-40">
+                        <div className="inline-block p-10 bg-white rounded-[3rem] shadow-2xl mb-8 animate-bounce text-[#D1C4E9]"><Sparkles size={64} /></div>
+                        <p className="text-[#64748B] font-black text-xl">Daphne 老師正在準備魔法...</p>
+                        <p className="text-gray-400 text-xs mt-2 font-bold">（尚無已解鎖的提示詞卡片）</p>
+                      </div>
+                    ) : (
+                      studentPrompts.map(p => <PromptCard key={p.id} p={p} />)
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </main>
+
+          <footer className="py-24 text-center">
+            <div className="inline-block px-10 py-4 bg-white/80 rounded-full shadow-lg border border-white">
+              <p className="text-[10px] font-black tracking-[0.4em] text-[#64748B]">
+                CURATED & DEVELOPED BY <span className="bg-gradient-to-r from-[#2196F3] to-[#F06292] bg-clip-text text-transparent px-1">DAPHNE LIN</span>
+              </p>
+            </div>
+          </footer>
+
+          {/* 認證密碼彈窗 */}
+          {showModal && (
+            <div className="fixed inset-0 z-[200] bg-[#1E293B]/40 backdrop-blur-xl flex items-center justify-center p-8 animate-in fade-in duration-300">
+              <div className={`bg-white w-full max-w-sm rounded-[3rem] p-10 shadow-2xl border border-[#D1C4E9] ${err?'animate-shake':''}`}>
+                <div className="flex justify-between mb-8 items-center"><h3 className="font-black text-[#5E35B1] text-2xl">身分認證</h3><button onClick={()=>setShowModal(false)} className="text-gray-300"><X size={24}/></button></div>
+                <form onSubmit={hPS}>
+                  <input autoFocus type="password" value={val} onChange={(e)=>setVal(e.target.value)} className="w-full bg-[#F1F5F9] border-none rounded-3xl px-6 py-5 text-center text-xl tracking-[0.6em] mb-6 outline-none focus:ring-4 ring-[#D1C4E9]/50" placeholder="•••••" />
+                  <button type="submit" className="w-full bg-[#5E35B1] text-white font-black py-5 rounded-3xl shadow-xl hover:shadow-[#5E35B1]/40 transition-all active:scale-95">START DASHBOARD</button>
+                </form>
+              </div>
+            </div>
+          )}
+
+          {}
+          {sA && (
+            <div className="fixed top-10 left-1/2 -translate-x-1/2 z-[300] bg-white px-8 py-4 rounded-full shadow-2xl border border-red-100 flex items-center gap-4 animate-in slide-in-from-top-6 w-[90%] max-w-md">
+              <ShieldAlert className="text-red-500 shrink-0" size={24} />
+              <p className="text-sm font-black text-red-600 tracking-tight">這是 Daphne 老師專屬的心血，請勿嘗試複製或檢視原始碼喔！</p>
+            </div>
+          )}
+
+          {sysMsg.text && (
+            <div className={`fixed top-24 left-1/2 -translate-x-1/2 z-[300] bg-white px-8 py-4 rounded-full shadow-2xl border flex items-center gap-4 animate-in slide-in-from-top-6 w-[90%] max-w-md ${
+              sysMsg.type === 'error' ? 'border-red-200' : sysMsg.type === 'success' ? 'border-green-200' : 'border-orange-200'
+            }`}>
+              {sysMsg.type === 'error' && <ShieldAlert className="text-red-500 shrink-0" size={24} />}
+              {sysMsg.type === 'success' && <Check className="text-green-500 shrink-0" size={24} />}
+              {sysMsg.type === 'info' && <ShieldAlert className="text-orange-500 shrink-0" size={24} />}
+              <p className={`text-sm font-black tracking-tight ${
+                sysMsg.type === 'error' ? 'text-red-600' : sysMsg.type === 'success' ? 'text-green-600' : 'text-orange-600'
+              }`}>{sysMsg.text}</p>
+            </div>
+          )}
+
+          {confirmDeleteId && (
+            <div className="fixed inset-0 z-[400] bg-[#1E293B]/60 backdrop-blur-md flex items-center justify-center p-8 animate-in fade-in duration-200">
+              <div className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl text-center">
+                <h3 className="text-xl font-black text-[#334155] mb-3">確定要刪除提示詞嗎？</h3>
+                <p className="text-[#64748B] text-sm mb-8 font-medium">刪除後將無法復原，學員端也會同步消失。</p>
+                <div className="flex gap-4">
+                  <button onClick={() => setConfirmDeleteId(null)} className="flex-1 bg-[#F1F5F9] text-[#64748B] font-black py-3 rounded-2xl hover:bg-[#E2E8F0] transition-colors">取消</button>
+                  <button onClick={executeDelete} className="flex-1 bg-red-500 text-white font-black py-3 rounded-2xl hover:bg-red-600 shadow-lg shadow-red-500/30 transition-all active:scale-95">確認刪除</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {confirmDeleteSessionId && (
+            <div className="fixed inset-0 z-[400] bg-[#1E293B]/60 backdrop-blur-md flex items-center justify-center p-8 animate-in fade-in duration-200">
+              <div className="bg-white rounded-3xl p-8 max-w-sm w-full shadow-2xl text-center">
+                <h3 className="text-xl font-black text-[#334155] mb-3">確定要刪除整個場次嗎？</h3>
+                <p className="text-[#64748B] text-sm mb-8 font-medium">這個場次內的所有提示詞卡片都會一併刪除，且無法復原。</p>
+                <div className="flex gap-4">
+                  <button onClick={() => setConfirmDeleteSessionId(null)} className="flex-1 bg-[#F1F5F9] text-[#64748B] font-black py-3 rounded-2xl hover:bg-[#E2E8F0] transition-colors">取消</button>
+                  <button onClick={executeDeleteSession} className="flex-1 bg-red-500 text-white font-black py-3 rounded-2xl hover:bg-red-600 shadow-lg shadow-red-500/30 transition-all active:scale-95">確認刪除</button>
+                </div>
+              </div>
+            </div>
+          )}
+
+        </div>
+      );
+    }
+
+    const root = createRoot(document.getElementById('root'));
+    root.render(<App />);
+  </script>
+</body>
+</html>
