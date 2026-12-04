@@ -818,15 +818,16 @@
       onConfirmDeleteSession
     }) {
       const [showNewSessionInput, setShowNewSessionInput] = useState(false);
-      const [newSessionName, setNewSessionName] = useState('');
+      const newSessionInputRef = useRef(null);
       const [editingId, setEditingId] = useState(null);
-      const [editingName, setEditingName] = useState('');
+      const editInputRef = useRef(null);
       const [copiedSessionId, setCopiedSessionId] = useState(null);
 
       const handleCreate = async () => {
-        const ok = await onCreateSession(newSessionName);
+        const val = newSessionInputRef.current ? newSessionInputRef.current.value : '';
+        const ok = await onCreateSession(val);
         if (ok) {
-          setNewSessionName('');
+          if (newSessionInputRef.current) newSessionInputRef.current.value = '';
           setShowNewSessionInput(false);
         }
       };
@@ -862,14 +863,18 @@
               <div className="flex gap-2 items-center bg-white p-2 rounded-full shadow-md border border-[#D1C4E9]">
                 <input
                   autoFocus
-                  value={newSessionName}
-                  onChange={(e) => setNewSessionName(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') { setShowNewSessionInput(false); setNewSessionName(''); } }}
+                  ref={newSessionInputRef}
+                  defaultValue=""
+                  onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                    if (e.key === 'Enter') handleCreate();
+                    if (e.key === 'Escape') { setShowNewSessionInput(false); }
+                  }}
                   placeholder="例如：GEG Tainan 7/3 場"
                   className="px-4 py-2 rounded-full outline-none text-sm font-bold bg-[#F1F5F9] min-w-[200px]"
                 />
                 <button onClick={handleCreate} className="bg-[#5E35B1] text-white p-2.5 rounded-full hover:bg-[#4527A0]"><Check size={16}/></button>
-                <button onClick={() => { setShowNewSessionInput(false); setNewSessionName(''); }} className="text-gray-400 p-2.5 rounded-full hover:bg-gray-100"><X size={16}/></button>
+                <button onClick={() => { setShowNewSessionInput(false); }} className="text-gray-400 p-2.5 rounded-full hover:bg-gray-100"><X size={16}/></button>
               </div>
             )}
           </div>
@@ -891,16 +896,29 @@
                       {editingId === session.id ? (
                         <input
                           autoFocus
-                          value={editingName}
-                          onChange={(e) => setEditingName(e.target.value)}
-                          onBlur={() => { onRenameSession(session.id, editingName.trim() || session.name); setEditingId(null); }}
-                          onKeyDown={(e) => { if (e.key === 'Enter') { onRenameSession(session.id, editingName.trim() || session.name); setEditingId(null); } }}
+                          ref={editInputRef}
+                          defaultValue={session.name}
+                          onBlur={() => {
+                            const next = (editInputRef.current?.value || '').trim() || session.name;
+                            onRenameSession(session.id, next);
+                            setEditingId(null);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                            if (e.key === 'Enter') {
+                              const next = (editInputRef.current?.value || '').trim() || session.name;
+                              onRenameSession(session.id, next);
+                              setEditingId(null);
+                            } else if (e.key === 'Escape') {
+                              setEditingId(null);
+                            }
+                          }}
                           className="font-black text-[#4527A0] text-lg bg-[#F1F5F9] rounded-xl px-3 py-1 outline-none flex-grow"
                         />
                       ) : (
                         <h3
                           className={`font-black text-lg leading-tight flex-grow ${session.isLegacy ? 'text-orange-500' : 'text-[#4527A0] cursor-pointer hover:underline'}`}
-                          onClick={() => { if (!session.isLegacy) { setEditingId(session.id); setEditingName(session.name); } }}
+                          onClick={() => { if (!session.isLegacy) { setEditingId(session.id); } }}
                           title={session.isLegacy ? '' : '點擊重新命名'}
                         >
                           {session.isLegacy && <Inbox size={16} className="inline mr-1 -mt-1" />}
