@@ -807,6 +807,154 @@
       );
     }
 
+    // ---------- 講師：場次清單選擇畫面（定義於 App 外部，避免輸入框打字時重複掛載） ----------
+    const SessionListView = React.memo(function SessionListView({
+      allSessionsWithLegacy,
+      promptsForSession,
+      sharesForSession,
+      onCreateSession,
+      onRenameSession,
+      onSelectSession,
+      onConfirmDeleteSession
+    }) {
+      const [showNewSessionInput, setShowNewSessionInput] = useState(false);
+      const [newSessionName, setNewSessionName] = useState('');
+      const [editingId, setEditingId] = useState(null);
+      const [editingName, setEditingName] = useState('');
+      const [copiedSessionId, setCopiedSessionId] = useState(null);
+
+      const handleCreate = async () => {
+        const ok = await onCreateSession(newSessionName);
+        if (ok) {
+          setNewSessionName('');
+          setShowNewSessionInput(false);
+        }
+      };
+
+      const copyLink = (session) => {
+        if (!session.code) return;
+        const link = buildSessionLink(session.code);
+        const el = document.createElement("textarea");
+        el.value = link;
+        document.body.appendChild(el);
+        el.select();
+        document.execCommand('copy');
+        document.body.removeChild(el);
+        setCopiedSessionId(session.id);
+        setTimeout(() => setCopiedSessionId(null), 2000);
+      };
+
+      return (
+        <div className="animate-in fade-in slide-in-from-top-8 duration-500 w-full">
+          <div className="flex items-center justify-between gap-3 mb-10 flex-wrap">
+            <div className="flex items-center gap-3 text-[#5E35B1]">
+              <div className="p-3 bg-[#EDE7F6] rounded-2xl"><Calendar size={28} /></div>
+              <div>
+                <h2 className="text-2xl font-black">研習場次管理</h2>
+                <p className="text-xs font-bold text-gray-500 mt-1">建立場次後即可取得專屬連結，貼到該場次簡報上分享給學員</p>
+              </div>
+            </div>
+            {!showNewSessionInput ? (
+              <button onClick={() => setShowNewSessionInput(true)} className="bg-[#5E35B1] text-white px-6 py-2.5 rounded-full text-xs font-black shadow-xl shadow-[#5E35B1]/30 hover:-translate-y-0.5 transition-all">
+                <Plus size={16} className="inline mr-1"/> 新增場次
+              </button>
+            ) : (
+              <div className="flex gap-2 items-center bg-white p-2 rounded-full shadow-md border border-[#D1C4E9]">
+                <input
+                  autoFocus
+                  value={newSessionName}
+                  onChange={(e) => setNewSessionName(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter') handleCreate(); if (e.key === 'Escape') { setShowNewSessionInput(false); setNewSessionName(''); } }}
+                  placeholder="例如：GEG Tainan 7/3 場"
+                  className="px-4 py-2 rounded-full outline-none text-sm font-bold bg-[#F1F5F9] min-w-[200px]"
+                />
+                <button onClick={handleCreate} className="bg-[#5E35B1] text-white p-2.5 rounded-full hover:bg-[#4527A0]"><Check size={16}/></button>
+                <button onClick={() => { setShowNewSessionInput(false); setNewSessionName(''); }} className="text-gray-400 p-2.5 rounded-full hover:bg-gray-100"><X size={16}/></button>
+              </div>
+            )}
+          </div>
+
+          {allSessionsWithLegacy.length === 0 ? (
+            <div className="text-center py-32">
+              <div className="inline-block p-8 bg-white rounded-[3rem] shadow-xl mb-6 text-[#D1C4E9]"><Calendar size={56} /></div>
+              <p className="text-[#64748B] font-black text-lg">還沒有任何研習場次</p>
+              <p className="text-gray-400 text-xs mt-2 font-bold">點擊右上角「新增場次」開始建立第一場吧！</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+              {allSessionsWithLegacy.map(session => {
+                const count = promptsForSession(session.id).length;
+                const sMode = session.mode || 'prompts';
+                return (
+                  <div key={session.id} className={`bg-white/90 p-6 rounded-[2rem] border shadow-lg backdrop-blur-sm flex flex-col gap-4 ${session.isLegacy ? 'border-orange-200' : 'border-[#D1C4E9]'}`}>
+                    <div className="flex items-start justify-between gap-2">
+                      {editingId === session.id ? (
+                        <input
+                          autoFocus
+                          value={editingName}
+                          onChange={(e) => setEditingName(e.target.value)}
+                          onBlur={() => { onRenameSession(session.id, editingName.trim() || session.name); setEditingId(null); }}
+                          onKeyDown={(e) => { if (e.key === 'Enter') { onRenameSession(session.id, editingName.trim() || session.name); setEditingId(null); } }}
+                          className="font-black text-[#4527A0] text-lg bg-[#F1F5F9] rounded-xl px-3 py-1 outline-none flex-grow"
+                        />
+                      ) : (
+                        <h3
+                          className={`font-black text-lg leading-tight flex-grow ${session.isLegacy ? 'text-orange-500' : 'text-[#4527A0] cursor-pointer hover:underline'}`}
+                          onClick={() => { if (!session.isLegacy) { setEditingId(session.id); setEditingName(session.name); } }}
+                          title={session.isLegacy ? '' : '點擊重新命名'}
+                        >
+                          {session.isLegacy && <Inbox size={16} className="inline mr-1 -mt-1" />}
+                          {session.name}
+                        </h3>
+                      )}
+                      {!session.isLegacy && (
+                        <button onClick={() => onConfirmDeleteSession(session.id)} className="p-1.5 text-red-300 hover:bg-red-50 hover:text-red-500 rounded-full transition-colors shrink-0"><Trash2 size={16}/></button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <p className="text-xs font-bold text-gray-400">
+                        {count} 張提示詞 · {sharesForSession(session.id).length} 則作品
+                      </p>
+                      {!session.isLegacy && (
+                        <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
+                          sMode === 'prompts'
+                            ? 'bg-indigo-50 text-indigo-600'
+                            : sMode === 'shares'
+                            ? 'bg-pink-50 text-pink-600'
+                            : 'bg-purple-50 text-[#5E35B1]'
+                        }`}>
+                          {sMode === 'prompts' ? '✨ 僅提示詞' : sMode === 'shares' ? '🎨 僅作品牆' : '✨+🎨 雙功能'}
+                        </span>
+                      )}
+                    </div>
+
+                    {session.isLegacy ? (
+                      <p className="text-[11px] text-orange-400 font-bold leading-relaxed">
+                        這是改版前的舊資料，沒有專屬連結。建議將卡片內容搬移到新場次，或直接刪除單張卡片整理乾淨。
+                      </p>
+                    ) : (
+                      <div className="flex items-center gap-2 bg-[#F8FAFC] rounded-xl p-2.5 border border-gray-100">
+                        <LinkIcon size={14} className="text-gray-400 shrink-0" />
+                        <span className="text-[11px] text-gray-500 font-mono truncate flex-grow">{buildSessionLink(session.code)}</span>
+                        <button onClick={() => copyLink(session)} className="shrink-0 text-[10px] font-black bg-[#5E35B1] text-white px-3 py-1.5 rounded-lg hover:bg-[#4527A0] transition-colors whitespace-nowrap">
+                          {copiedSessionId === session.id ? '已複製！' : '複製連結'}
+                        </button>
+                      </div>
+                    )}
+
+                    <button onClick={() => onSelectSession(session.id)} className="mt-1 w-full bg-[#EDE7F6] text-[#5E35B1] font-black text-sm py-3 rounded-2xl hover:bg-[#D1C4E9] transition-colors">
+                      管理這場的提示詞 →
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      );
+    });
+
     function App() {
       const [user, setUser] = useState(null);
       const [sessions, setSessions] = useState([]);
@@ -835,8 +983,6 @@
       const [sysMsg, setSysMsg] = useState({ text: '', type: 'info' });
       const [confirmDeleteId, setConfirmDeleteId] = useState(null);
       const [confirmDeleteSessionId, setConfirmDeleteSessionId] = useState(null);
-      const [newSessionName, setNewSessionName] = useState('');
-      const [showNewSessionInput, setShowNewSessionInput] = useState(false);
 
       const urlSessionCode = useMemo(() => getSessionFromUrl(), []);
 
@@ -965,30 +1111,30 @@
 
       // ---------- 場次管理 ----------
 
-      const createSession = async () => {
+      const createSession = async (rawName) => {
         if (!user) {
           showMsg("⚠️ 尚未連線：請確認 Firebase 匿名登入是否有啟用！", 'info');
-          return;
+          return false;
         }
-        const name = newSessionName.trim();
+        const name = (rawName || '').trim();
         if (!name) {
           showMsg("⚠️ 請輸入場次名稱", 'info');
-          return;
+          return false;
         }
         try {
           const code = genSessionCode();
           await addDoc(collection(db, 'artifacts', appId, 'public', 'data', 'sessions'), {
             name,
             code,
-            mode: 'both',
+            mode: 'prompts',
             createdAt: Date.now()
           });
-          setNewSessionName('');
-          setShowNewSessionInput(false);
           showMsg("✅ 場次建立成功！", "success");
+          return true;
         } catch (error) {
           console.error(error);
           showMsg(`❌ 建立場次失敗：請確認 Firebase 規則是否正確發佈！`, 'error');
+          return false;
         }
       };
 
@@ -1298,134 +1444,7 @@
         persistOrder(newList);
       };
 
-      // ---------- 講師：場次清單選擇畫面 ----------
-      const SessionListView = () => {
-        const [editingId, setEditingId] = useState(null);
-        const [editingName, setEditingName] = useState('');
-        const [copiedSessionId, setCopiedSessionId] = useState(null);
 
-        const copyLink = (session) => {
-          if (!session.code) return;
-          const link = buildSessionLink(session.code);
-          const el = document.createElement("textarea");
-          el.value = link;
-          document.body.appendChild(el);
-          el.select();
-          document.execCommand('copy');
-          document.body.removeChild(el);
-          setCopiedSessionId(session.id);
-          setTimeout(() => setCopiedSessionId(null), 2000);
-        };
-
-        return (
-          <div className="animate-in fade-in slide-in-from-top-8 duration-500 w-full">
-            <div className="flex items-center justify-between gap-3 mb-10 flex-wrap">
-              <div className="flex items-center gap-3 text-[#5E35B1]">
-                <div className="p-3 bg-[#EDE7F6] rounded-2xl"><Calendar size={28} /></div>
-                <div>
-                  <h2 className="text-2xl font-black">研習場次管理</h2>
-                  <p className="text-xs font-bold text-gray-500 mt-1">建立場次後即可取得專屬連結，貼到該場次簡報上分享給學員</p>
-                </div>
-              </div>
-              {!showNewSessionInput ? (
-                <button onClick={() => setShowNewSessionInput(true)} className="bg-[#5E35B1] text-white px-6 py-2.5 rounded-full text-xs font-black shadow-xl shadow-[#5E35B1]/30 hover:-translate-y-0.5 transition-all">
-                  <Plus size={16} className="inline mr-1"/> 新增場次
-                </button>
-              ) : (
-                <div className="flex gap-2 items-center bg-white p-2 rounded-full shadow-md border border-[#D1C4E9]">
-                  <input
-                    autoFocus
-                    value={newSessionName}
-                    onChange={(e) => setNewSessionName(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter') createSession(); if (e.key === 'Escape') { setShowNewSessionInput(false); setNewSessionName(''); } }}
-                    placeholder="例如：GEG Tainan 7/3 場"
-                    className="px-4 py-2 rounded-full outline-none text-sm font-bold bg-[#F1F5F9] min-w-[200px]"
-                  />
-                  <button onClick={createSession} className="bg-[#5E35B1] text-white p-2.5 rounded-full hover:bg-[#4527A0]"><Check size={16}/></button>
-                  <button onClick={() => { setShowNewSessionInput(false); setNewSessionName(''); }} className="text-gray-400 p-2.5 rounded-full hover:bg-gray-100"><X size={16}/></button>
-                </div>
-              )}
-            </div>
-
-            {allSessionsWithLegacy.length === 0 ? (
-              <div className="text-center py-32">
-                <div className="inline-block p-8 bg-white rounded-[3rem] shadow-xl mb-6 text-[#D1C4E9]"><Calendar size={56} /></div>
-                <p className="text-[#64748B] font-black text-lg">還沒有任何研習場次</p>
-                <p className="text-gray-400 text-xs mt-2 font-bold">點擊右上角「新增場次」開始建立第一場吧！</p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {allSessionsWithLegacy.map(session => {
-                  const count = promptsForSession(session.id).length;
-                  return (
-                    <div key={session.id} className={`bg-white/90 p-6 rounded-[2rem] border shadow-lg backdrop-blur-sm flex flex-col gap-4 ${session.isLegacy ? 'border-orange-200' : 'border-[#D1C4E9]'}`}>
-                      <div className="flex items-start justify-between gap-2">
-                        {editingId === session.id ? (
-                          <input
-                            autoFocus
-                            value={editingName}
-                            onChange={(e) => setEditingName(e.target.value)}
-                            onBlur={() => { renameSession(session.id, editingName.trim() || session.name); setEditingId(null); }}
-                            onKeyDown={(e) => { if (e.key === 'Enter') { renameSession(session.id, editingName.trim() || session.name); setEditingId(null); } }}
-                            className="font-black text-[#4527A0] text-lg bg-[#F1F5F9] rounded-xl px-3 py-1 outline-none flex-grow"
-                          />
-                        ) : (
-                          <h3
-                            className={`font-black text-lg leading-tight flex-grow ${session.isLegacy ? 'text-orange-500' : 'text-[#4527A0] cursor-pointer hover:underline'}`}
-                            onClick={() => { if (!session.isLegacy) { setEditingId(session.id); setEditingName(session.name); } }}
-                            title={session.isLegacy ? '' : '點擊重新命名'}
-                          >
-                            {session.isLegacy && <Inbox size={16} className="inline mr-1 -mt-1" />}
-                            {session.name}
-                          </h3>
-                        )}
-                        {!session.isLegacy && (
-                          <button onClick={() => setConfirmDeleteSessionId(session.id)} className="p-1.5 text-red-300 hover:bg-red-50 hover:text-red-500 rounded-full transition-colors shrink-0"><Trash2 size={16}/></button>
-                        )}
-                      </div>
-
-                      <div className="flex items-center justify-between gap-2 flex-wrap">
-                        <p className="text-xs font-bold text-gray-400">
-                          {count} 張提示詞 · {sharesForSession(session.id).length} 則作品
-                        </p>
-                        {!session.isLegacy && (
-                          <span className={`text-[10px] font-black px-2.5 py-0.5 rounded-full ${
-                            session.mode === 'prompts'
-                              ? 'bg-indigo-50 text-indigo-600'
-                              : session.mode === 'shares'
-                              ? 'bg-pink-50 text-pink-600'
-                              : 'bg-purple-50 text-[#5E35B1]'
-                          }`}>
-                            {session.mode === 'prompts' ? '✨ 僅提示詞' : session.mode === 'shares' ? '🎨 僅作品牆' : '✨+🎨 雙功能'}
-                          </span>
-                        )}
-                      </div>
-
-                      {session.isLegacy ? (
-                        <p className="text-[11px] text-orange-400 font-bold leading-relaxed">
-                          這是改版前的舊資料，沒有專屬連結。建議將卡片內容搬移到新場次，或直接刪除單張卡片整理乾淨。
-                        </p>
-                      ) : (
-                        <div className="flex items-center gap-2 bg-[#F8FAFC] rounded-xl p-2.5 border border-gray-100">
-                          <LinkIcon size={14} className="text-gray-400 shrink-0" />
-                          <span className="text-[11px] text-gray-500 font-mono truncate flex-grow">{buildSessionLink(session.code)}</span>
-                          <button onClick={() => copyLink(session)} className="shrink-0 text-[10px] font-black bg-[#5E35B1] text-white px-3 py-1.5 rounded-lg hover:bg-[#4527A0] transition-colors whitespace-nowrap">
-                            {copiedSessionId === session.id ? '已複製！' : '複製連結'}
-                          </button>
-                        </div>
-                      )}
-
-                      <button onClick={() => setActiveSessionId(session.id)} className="mt-1 w-full bg-[#EDE7F6] text-[#5E35B1] font-black text-sm py-3 rounded-2xl hover:bg-[#D1C4E9] transition-colors">
-                        管理這場的提示詞 →
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-        );
-      };
 
       // ---------- 講師：單一場次的提示詞與作品牆管理畫面 ----------
       const SessionEditorView = ({ sessionId }) => {
@@ -1490,7 +1509,7 @@
                     { id: 'shares', label: '🎨 僅作品牆' },
                     { id: 'both', label: '✨+🎨 雙功能' }
                   ].map((m) => {
-                    const current = session.mode || 'both';
+                    const current = session.mode || 'prompts';
                     return (
                       <button
                         key={m.id}
@@ -1615,7 +1634,7 @@
         });
       }, [studentShares, shareTypeFilter, shareSearch]);
 
-      const sessionMode = matchedSession?.mode || 'both';
+      const sessionMode = urlSessionCode ? (matchedSession?.mode || 'prompts') : 'prompts';
       const effectiveTab = sessionMode === 'prompts' ? 'prompts' : sessionMode === 'shares' ? 'shares' : activeTab;
 
       return (
@@ -1635,7 +1654,19 @@
 
           <main className="max-w-6xl mx-auto px-8 py-12 relative z-10">
             {_ds ? (
-              activeSessionId ? <SessionEditorView sessionId={activeSessionId} /> : <SessionListView />
+              activeSessionId ? (
+                <SessionEditorView sessionId={activeSessionId} />
+              ) : (
+                <SessionListView
+                  allSessionsWithLegacy={allSessionsWithLegacy}
+                  promptsForSession={promptsForSession}
+                  sharesForSession={sharesForSession}
+                  onCreateSession={createSession}
+                  onRenameSession={renameSession}
+                  onSelectSession={setActiveSessionId}
+                  onConfirmDeleteSession={setConfirmDeleteSessionId}
+                />
+              )
             ) : (
               <div className="animate-in fade-in duration-1000">
                 {invalidSessionCode ? (
