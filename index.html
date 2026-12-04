@@ -978,7 +978,10 @@
       const [sessions, setSessions] = useState([]);
       const [prompts, setPrompts] = useState([]);
       const [shares, setShares] = useState([]);
-      const [_ds, set_ds] = useState(false);
+      const [_ds, set_ds] = useState(() => {
+        try { return sessionStorage.getItem('dpf_admin_unlocked') === '1'; } catch (e) { return false; }
+      });
+      const [rootJoinCode, setRootJoinCode] = useState('');
       const [showModal, setShowModal] = useState(false);
       const [val, setVal] = useState('');
       const [err, setErr] = useState(false);
@@ -1107,7 +1110,12 @@
       }, [_ds]);
 
       const hTC = () => {
-        if (_ds) { set_ds(false); setActiveSessionId(null); return; }
+        if (_ds) {
+          set_ds(false);
+          setActiveSessionId(null);
+          try { sessionStorage.removeItem('dpf_admin_unlocked'); } catch (e) {}
+          return;
+        }
         const nC = count + 1;
         if (nC >= 5) { setShowModal(true); setCount(0); }
         else { setCount(nC); setTimeout(() => setCount(0), 2000); }
@@ -1118,6 +1126,7 @@
         const cleanInput = val.toLowerCase().replace(/\s+/g, '');
         if (cleanInput === 'hrs0930') {
           set_ds(true);
+          try { sessionStorage.setItem('dpf_admin_unlocked', '1'); } catch (e) {}
           setShowModal(false);
           setVal('');
           setErr(false);
@@ -1687,7 +1696,56 @@
               )
             ) : (
               <div className="animate-in fade-in duration-1000">
-                {invalidSessionCode ? (
+                {!urlSessionCode ? (
+                  <div className="max-w-md mx-auto py-16 text-center copy-allowed select-text">
+                    <div className="bg-white/95 rounded-[2.5rem] p-8 md:p-10 shadow-2xl border border-[#D1C4E9]/70 flex flex-col gap-6">
+                      <div className="mx-auto p-4 bg-[#EDE7F6] text-[#5E35B1] rounded-3xl w-fit">
+                        <Lock size={34} />
+                      </div>
+                      <div>
+                        <h2 className="text-2xl font-black text-[#4527A0]">講師儀表板</h2>
+                        <p className="text-xs font-bold text-gray-400 mt-1.5">輸入講師密碼即可管理所有研習場次與提示詞</p>
+                      </div>
+                      <form onSubmit={hPS} className={`flex flex-col gap-3 ${err ? 'animate-shake' : ''}`}>
+                        <input
+                          type="password"
+                          value={val}
+                          onChange={(e) => setVal(e.target.value)}
+                          placeholder="請輸入講師密碼"
+                          className="w-full bg-[#F1F5F9] border border-transparent focus:border-[#D1C4E9] rounded-2xl px-5 py-3.5 text-center text-base tracking-[0.35em] outline-none"
+                        />
+                        <button
+                          type="submit"
+                          className="w-full bg-[#5E35B1] text-white font-black py-3.5 rounded-2xl shadow-xl shadow-[#5E35B1]/25 hover:bg-[#4527A0] transition-all active:scale-95 text-sm"
+                        >
+                          進入講師儀表板
+                        </button>
+                      </form>
+
+                      <div className="pt-5 border-t border-gray-100">
+                        <p className="text-[11px] font-bold text-gray-400 mb-2.5">學員請直接點選講師提供的專屬連結，或輸入場次代碼：</p>
+                        <form
+                          onSubmit={(e) => {
+                            e.preventDefault();
+                            const code = rootJoinCode.trim();
+                            if (code) window.location.href = buildSessionLink(code);
+                          }}
+                          className="flex gap-2"
+                        >
+                          <input
+                            value={rootJoinCode}
+                            onChange={(e) => setRootJoinCode(e.target.value)}
+                            placeholder="輸入場次代碼"
+                            className="flex-grow bg-[#F8FAFC] border border-gray-200 rounded-xl px-3.5 py-2 text-xs font-bold outline-none focus:border-[#5E35B1]"
+                          />
+                          <button type="submit" className="bg-[#EDE7F6] text-[#5E35B1] font-black text-xs px-4 py-2 rounded-xl hover:bg-[#D1C4E9] shrink-0">
+                            進入 →
+                          </button>
+                        </form>
+                      </div>
+                    </div>
+                  </div>
+                ) : invalidSessionCode ? (
                   <div className="col-span-full text-center py-40">
                     <div className="inline-block p-10 bg-white rounded-[3rem] shadow-2xl mb-8 text-[#FFB74D]"><ShieldAlert size={64} /></div>
                     <p className="text-[#64748B] font-black text-xl">找不到這個研習場次</p>
